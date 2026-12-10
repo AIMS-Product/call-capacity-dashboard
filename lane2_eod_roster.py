@@ -13,20 +13,30 @@ FULL_TIME_BOOKED_GOALS = (1, 1, 2, 3)
 PART_TIME_BOOKED_GOALS = (1, 0.5, 1, 1)
 
 
+def roster_target(environ=os.environ):
+    """STEELTRAP_DB_BACKEND selects Lakebase (default, LAKEBASE_*) or Neon (STEELTRAP_NEON_URL)."""
+    backend = environ.get("STEELTRAP_DB_BACKEND") or "lakebase"
+    if backend == "neon":
+        if not environ.get("STEELTRAP_NEON_URL"):
+            raise RuntimeError("STEELTRAP_NEON_URL is required when STEELTRAP_DB_BACKEND=neon")
+        return (environ["STEELTRAP_NEON_URL"],), {"sslmode": "require"}
+    if backend != "lakebase":
+        raise RuntimeError("STEELTRAP_DB_BACKEND must be lakebase or neon")
+    required = ("LAKEBASE_HOST", "LAKEBASE_DATABASE", "LAKEBASE_USER", "LAKEBASE_PASSWORD")
+    if any(not environ.get(key) for key in required):
+        raise RuntimeError("Lakebase roster credentials are required for the EOD email")
+    return (), {"host": environ["LAKEBASE_HOST"], "dbname": environ["LAKEBASE_DATABASE"],
+                "user": environ["LAKEBASE_USER"], "password": environ["LAKEBASE_PASSWORD"],
+                "port": int(environ.get("LAKEBASE_PORT", "5432")), "sslmode": "require"}
+
+
 @contextmanager
 def roster_connection():
     import psycopg
     from psycopg.rows import dict_row
 
-    required = ("LAKEBASE_HOST", "LAKEBASE_DATABASE", "LAKEBASE_USER", "LAKEBASE_PASSWORD")
-    if any(not os.environ.get(key) for key in required):
-        raise RuntimeError("Lakebase roster credentials are required for the EOD email")
-    with psycopg.connect(
-        host=os.environ["LAKEBASE_HOST"], dbname=os.environ["LAKEBASE_DATABASE"],
-        user=os.environ["LAKEBASE_USER"], password=os.environ["LAKEBASE_PASSWORD"],
-        port=int(os.environ.get("LAKEBASE_PORT", "5432")), sslmode="require",
-        connect_timeout=15, row_factory=dict_row,
-    ) as connection:
+    conninfo, target = roster_target()
+    with psycopg.connect(*conninfo, **target, connect_timeout=15, row_factory=dict_row) as connection:
         connection.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         connection.execute("select set_config('app.company_id', %s, true)", (COMPANY_ID,))
         connection.execute("set local statement_timeout = '15000ms'")
